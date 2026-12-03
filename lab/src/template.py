@@ -41,11 +41,16 @@ def build_run_manifest(
     prompt_version: str = "ops-assistant-v2.3",
     index_version: str = "cosine-mrl64-v1",
 ) -> Dict[str, Any]:
-    """TODO 1: Construct the reproducibility contract JSON object pinning
-    snapshot_id alongside model_id, dimension, prompt_version, and index_version.
-    """
-    _ = (run_id, table_name, snapshot_id, model_id, dimension, prompt_version, index_version)
-    return {}
+    """Record the table snapshot and configuration used for a run."""
+    return {
+        "run_id": run_id,
+        "table": table_name,
+        "snapshot_id": int(snapshot_id),
+        "model_id": model_id,
+        "dimension": int(dimension),
+        "prompt_version": prompt_version,
+        "index_version": index_version,
+    }
 
 
 def run_time_travel_proof(warehouse_dir: Optional[Path] = None) -> Dict[str, Any]:
