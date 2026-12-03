@@ -228,14 +228,32 @@ def reembed_incremental(
     model_id: str,
     dimension: int,
 ) -> List[Dict[str, Any]]:
-    """TODO 5: Incrementally embed ONLY chunks whose composite key
-    `(chunk_hash, model_id, dimension)` does not yet exist in `existing_embeddings`.
+    """Add missing embeddings by content, model, and dimension while keeping prior rows."""
+    seen_keys = {
+        (str(row["chunk_hash"]), str(row["model_id"]), int(row["dimension"]))
+        for row in existing_embeddings
+    }
+    output = list(existing_embeddings)
+    model_id = str(model_id)
+    dimension = int(dimension)
 
-    CRITICAL: Preserve ALL prior rows in `existing_embeddings` so old and new vectors
-    coexist on separate rows during model/dimension cutover!
-    """
-    _ = (chunks, existing_embeddings, embedder, model_id, dimension)
-    return []
+    for chunk in chunks:
+        chunk_hash = str(chunk.get("chunk_hash") or compute_chunk_hash(chunk["text"]))
+        key = (chunk_hash, model_id, dimension)
+        if key in seen_keys:
+            continue
+
+        output.append(
+            {
+                "chunk_hash": chunk_hash,
+                "model_id": model_id,
+                "dimension": dimension,
+                "embedding": embedder.embed(chunk["text"], dimension=dimension),
+            }
+        )
+        seen_keys.add(key)
+
+    return output
 
 
 def run_hash_keyed_reembed_drill() -> Dict[str, Any]:
@@ -282,16 +300,28 @@ def run_hash_keyed_reembed_drill() -> Dict[str, Any]:
 # MILESTONE 5 (Core · 10m): Partition Pruning (bucket + truncate)
 # =============================================================================
 def run_partition_pruning_drill(warehouse_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """TODO 6: Create a partitioned table with `bucket(4, depot_id)` and `truncate(2, region)`,
-    append each document's chunks into separate data files by depot/region, and verify
-    `explain_pruning(region_prefix='HN', depot_id='HN-CG')` skips non-matching files (`files_pruned >= 2`).
-    """
-    _ = warehouse_dir
+    """Write one file per depot and measure file pruning for HN-CG."""
+    base_dir = Path(warehouse_dir) if warehouse_dir is not None else Path(tempfile.mkdtemp())
+    catalog = LocalIcebergCatalog(base_dir)
+    table = catalog.create_table(
+        "logix.policy_chunks_partitioned",
+        format_version=2,
+        partition_spec={"depot_buckets": 4, "region_truncate": 2},
+    )
+    v1_rows = json.loads((RAW_DATA_DIR / "logix_corpus_v1.json").read_text(encoding="utf-8"))
+    rows_by_depot: Dict[str, List[Dict[str, Any]]] = {}
+    for row in v1_rows:
+        rows_by_depot.setdefault(row["depot_id"], []).append(row)
+
+    for depot_rows in rows_by_depot.values():
+        table.append_rows(depot_rows)
+
+    plan = table.explain_pruning(region_prefix="HN", depot_id="HN-CG")
     return {
-        "total_files": 0,
-        "files_scanned": 0,
-        "files_pruned": 0,
-        "matched_chunk_ids": [],
+        "total_files": plan["total_files"],
+        "files_scanned": plan["files_scanned"],
+        "files_pruned": plan["files_pruned"],
+        "matched_chunk_ids": sorted(row["chunk_id"] for row in plan["matched_rows"]),
     }
 
 
